@@ -20,7 +20,12 @@ import datasets
 import pandas as pd
 import pytest
 
-from uni2ts.data.builder.simple import SimpleDatasetBuilder
+from uni2ts.data.builder.simple import (
+    SimpleDatasetBuilder,
+    generate_eval_builder,
+    generate_finetune_builder,
+)
+from uni2ts.transform import Identity
 
 
 @pytest.mark.parametrize(
@@ -133,3 +138,27 @@ def test_simple_dataset_builder_long(
     assert hf_dataset[0]["target"].shape == (time,)
 
     shutil.rmtree(str(storage_path))
+
+
+@pytest.mark.parametrize("get_long_df", [(2, 10)], indirect=True)
+@pytest.mark.parametrize("evaluation", [False, True])
+def test_load_long_finetuning_data(tmp_path, get_long_df, evaluation):
+    path, num_series, length = get_long_df
+    kwargs = dict(
+        dataset="long_data",
+        prediction_length=2,
+        context_length=4,
+        patch_size=2,
+        mode="S",
+        storage_path=tmp_path,
+    )
+    if evaluation:
+        builder = generate_eval_builder(offset=6, eval_length=4, **kwargs)
+    else:
+        builder = generate_finetune_builder(train_length=length, **kwargs)
+    builder.build_dataset(path, dataset_type="long")
+
+    data = builder.load_dataset({"long_data": lambda **kwargs: Identity()})
+    assert len(data) == num_series * builder.windows
+    assert data[0]["target"][0].shape == (length,)
+    assert data[len(data) - 1]["window"] == builder.windows - 1

@@ -243,6 +243,20 @@ class SimpleDatasetBuilder(DatasetBuilder):
         )
 
 
+def _lsf_dataset_path(storage_path: Path, dataset: str, mode: str) -> Path:
+    root = storage_path / "lsf"
+    if mode == "M":
+        return root / "wide_multivariate" / dataset
+    if mode != "S":
+        raise ValueError(f"Expected mode 'S' or 'M', got {mode!r}")
+
+    wide_path = root / "wide" / dataset
+    long_path = root / "long" / dataset
+    if not wide_path.exists() and long_path.is_dir():
+        return long_path
+    return wide_path
+
+
 @dataclass
 class SimpleFinetuneDatasetBuilder(DatasetBuilder):
     dataset: str
@@ -320,18 +334,11 @@ class SimpleFinetuneDatasetBuilder(DatasetBuilder):
         self, transform_map: dict[str, Callable[..., Transformation]]
     ) -> Dataset:
 
-        if self.mode == "S":
-            dataset_type = "wide"
-        elif self.mode == "M":
-            dataset_type = "wide_multivariate"
+        path = _lsf_dataset_path(self.storage_path, self.dataset, self.mode)
 
         return FinetuneDataset(
             self.windows,
-            HuggingFaceDatasetIndexer(
-                datasets.load_from_disk(
-                    str(self.storage_path / "lsf" / f"{dataset_type}" / self.dataset),
-                )
-            ),
+            HuggingFaceDatasetIndexer(datasets.load_from_disk(str(path))),
             transform=transform_map[self.dataset](
                 distance=self.distance,
                 prediction_length=self.prediction_length,
@@ -399,18 +406,11 @@ class SimpleEvalDatasetBuilder(DatasetBuilder):
     def load_dataset(
         self, transform_map: dict[str, Callable[..., Transformation]]
     ) -> Dataset:
-        if self.mode == "S":
-            dataset_type = "wide"
-        elif self.mode == "M":
-            dataset_type = "wide_multivariate"
+        path = _lsf_dataset_path(self.storage_path, self.dataset, self.mode)
 
         return EvalDataset(
             self.windows,
-            HuggingFaceDatasetIndexer(
-                datasets.load_from_disk(
-                    str(self.storage_path / "lsf" / f"{dataset_type}" / self.dataset),
-                )
-            ),
+            HuggingFaceDatasetIndexer(datasets.load_from_disk(str(path))),
             transform=transform_map[self.dataset](
                 offset=self.offset,
                 distance=self.distance,
