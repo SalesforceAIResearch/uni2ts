@@ -22,6 +22,7 @@ import torch
 from uni2ts.distribution import StudentTOutput
 from uni2ts.loss.packed import PackedDistributionLoss, PackedNLLLoss
 from uni2ts.model.moirai import MoiraiForecast, MoiraiPretrain
+from uni2ts.model.moirai_moe import MoiraiMoEForecast
 
 
 @pytest.mark.parametrize(
@@ -377,3 +378,31 @@ def test_moirai_forecast_hparams_context(
     assert model.hparams.context_length == 999
     assert model.hparams.patch_size == 999
     assert model.hparams.num_samples == 999
+
+
+@pytest.mark.parametrize("missing_steps", [1, 16])
+def test_moirai_moe_short_future_covariates(missing_steps):
+    model = MoiraiMoEForecast(
+        module_kwargs=dict(
+            distr_output=StudentTOutput(),
+            d_model=64,
+            d_ff=64,
+            num_layers=1,
+            patch_sizes=(16,),
+            max_seq_len=32,
+            attn_dropout_p=0.0,
+            dropout_p=0.0,
+        ),
+        prediction_length=16,
+        context_length=32,
+        patch_size=16,
+        num_samples=1,
+        target_dim=1,
+        feat_dynamic_real_dim=1,
+        past_feat_dynamic_real_dim=0,
+    )
+    inputs = model.describe_inputs().zeros()
+    for name in ("feat_dynamic_real", "observed_feat_dynamic_real"):
+        inputs[name] = inputs[name][:, :-missing_steps]
+    with pytest.raises(ValueError, match="past_feat_dynamic_real"):
+        model(**inputs)
