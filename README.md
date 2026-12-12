@@ -65,6 +65,7 @@ pip install uni2ts
 Let's see a simple example on how to use Uni2TS to make zero-shot forecasts from a pre-trained model. 
 We first load our data using pandas, in the form of a wide DataFrame. 
 Uni2TS relies on GluonTS for inference as it provides many convenience functions for time series forecasting, such as splitting a dataset into a train/test split and performing rolling evaluations, as demonstrated below.
+For Moirai-MoE, supply `feat_dynamic_real` through the end of the forecast horizon. Use `past_feat_dynamic_real` for covariates that are only available up to the forecast start.
 
 ```python
 import torch

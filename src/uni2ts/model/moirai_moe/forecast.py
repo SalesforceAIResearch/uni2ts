@@ -608,6 +608,15 @@ class MoiraiMoEForecast(L.LightningModule):
                 raise ValueError(
                     "observed_feat_dynamic_real must be provided if feat_dynamic_real is provided"
                 )
+            expected_length = (
+                self.hparams.context_length + self.hparams.prediction_length
+            )
+            if feat_dynamic_real.shape[-2] < expected_length:
+                raise ValueError(
+                    "feat_dynamic_real must cover the context and prediction horizon "
+                    f"({expected_length} time steps), got {feat_dynamic_real.shape[-2]}. "
+                    "Use past_feat_dynamic_real for historical-only features."
+                )
 
             target.extend(
                 [
