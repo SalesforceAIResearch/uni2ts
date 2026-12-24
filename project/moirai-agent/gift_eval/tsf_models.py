@@ -1,7 +1,10 @@
+import logging
 import random
 
 import numpy as np
 import torch
+
+logger = logging.getLogger(__name__)
 
 
 def set_random_seeds(seed: int = 42):
@@ -78,6 +81,31 @@ def get_chronos_forecast_fn(device="cuda"):
     return make_forecast_batch
 
 
+def _prepare_timesfm_input(series: list[int | float]) -> np.ndarray:
+    """Strip leading NaNs so TimesFM context sizing matches the active sequence.
+
+    With torch < 2.5 (pinned to torch==2.4.1 in requirements.txt), TimesFM 2.5
+    produces all-NaN outputs whenever left-padding fills an entire input patch
+    (see google-research/timesfm#569). All-NaN inputs keep the existing
+    zero-fill fallback (with a warning) consistent with TimesFM PR #486 while
+    avoiding empty-array bugs in pinned timesfm@dc35e580.
+    """
+    arr = np.asarray(series, dtype=float)
+    if arr.ndim != 1:
+        raise ValueError(f"Expected 1D input series for TimesFM, got shape {arr.shape}")
+    if arr.size == 0:
+        raise ValueError("Input series for TimesFM must not be empty")
+    valid_indices = np.flatnonzero(~np.isnan(arr))
+    if valid_indices.size == 0:
+        logger.warning(
+            "TimesFM input series of length %d contains only NaN values; "
+            "falling back to a zero-valued placeholder to preserve existing behavior.",
+            arr.size,
+        )
+        return np.array([0.0], dtype=float)
+    return arr[valid_indices[0] :].copy()
+
+
 def get_timesfm_forecast_fn(device="cuda"):
     from timesfm import ForecastConfig, TimesFM_2p5_200M_torch
 
@@ -90,43 +118,54 @@ def get_timesfm_forecast_fn(device="cuda"):
         assert len(data) == len(
             prediction_length
         ), "data and prediction_length must have the same length"
-        max_pred_len = max(prediction_length)
-        num_data = len(data)
+        if not data:
+            raise ValueError("data must not be empty")
 
-        # prepare model
-        max_context = max([len(d) for d in data])
-        max_context = (
-            (max_context + model.model.p - 1) // model.model.p
-        ) * model.model.p
-        max_context = min(15360, max_context)
-        model.compile(
-            ForecastConfig(
-                max_context=max_context,
-                max_horizon=max_pred_len,
-                normalize_inputs=True,
-                use_continuous_quantile_head=True,
-                force_flip_invariance=True,
-                infer_is_positive=True,
-                fix_quantile_crossing=True,
+        patch_size = model.model.p
+        prepared_data = [_prepare_timesfm_input(d) for d in data]
+
+        # Group by rounded context bucket so no series gets a fully masked
+        # left-padded patch (which yields NaN in torch < 2.5 SDPA).
+        buckets: dict[int, list[int]] = {}
+        for idx, arr in enumerate(prepared_data):
+            bucket = ((len(arr) + patch_size - 1) // patch_size) * patch_size
+            bucket = min(15360, max(patch_size, bucket))
+            buckets.setdefault(bucket, []).append(idx)
+
+        output = [None] * len(data)
+        for max_context, indices in buckets.items():
+            bucket_data = [prepared_data[i] for i in indices]
+            bucket_pred_lens = [prediction_length[i] for i in indices]
+            max_pred_len = max(bucket_pred_lens)
+
+            model.compile(
+                ForecastConfig(
+                    max_context=max_context,
+                    max_horizon=max_pred_len,
+                    normalize_inputs=True,
+                    use_continuous_quantile_head=True,
+                    force_flip_invariance=True,
+                    infer_is_positive=True,
+                    fix_quantile_crossing=True,
+                )
             )
-        )
 
-        with torch.no_grad():
-            data = [np.array(d) for d in data]
-            model.global_batch_size = num_data
-            _, quantile_forecast = model.forecast(horizon=max_pred_len, inputs=data)
+            with torch.no_grad():
+                model.global_batch_size = len(bucket_data)
+                _, quantile_forecast = model.forecast(
+                    horizon=max_pred_len, inputs=bucket_data
+                )
 
-        output = []
-        for i in range(num_data):
-            pred_len = prediction_length[i]
-            qunatiles = quantile_forecast[i, :pred_len, 1:]
-            forecast_i = {
-                "median": qunatiles[:, 4].tolist(),
-                "quantile_levels": quantile_levels,
-            }
-            for q_idx in range(len(quantile_levels)):
-                forecast_i[f"quantile_{q_idx}"] = qunatiles[:, q_idx].tolist()
-            output.append(forecast_i)
+            for local_i, orig_i in enumerate(indices):
+                pred_len = bucket_pred_lens[local_i]
+                qunatiles = quantile_forecast[local_i, :pred_len, 1:]
+                forecast_i = {
+                    "median": qunatiles[:, 4].tolist(),
+                    "quantile_levels": quantile_levels,
+                }
+                for q_idx in range(len(quantile_levels)):
+                    forecast_i[f"quantile_{q_idx}"] = qunatiles[:, q_idx].tolist()
+                output[orig_i] = forecast_i
         return output
 
     return make_forecast_batch
