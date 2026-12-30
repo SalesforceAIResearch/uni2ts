@@ -57,13 +57,15 @@ class Moirai2Module(
     ):
         """
         :param d_model: model hidden dimensions
+        :param d_ff: hidden dimension of the feed-forward network
         :param num_layers: number of transformer layers
         :param patch_size: patch size
         :param max_seq_len: maximum sequence length for inputs
         :param attn_dropout_p: dropout probability for attention layers
         :param dropout_p: dropout probability for all other layers
         :param scaling: whether to apply scaling (standardization)
-        :param num_quantiles: number of quantile levels
+        :param num_predict_token: number of tokens to predict at a time
+        :param quantile_levels: quantile levels to predict
         """
         super().__init__()
         self.d_model = d_model
